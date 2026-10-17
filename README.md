@@ -61,7 +61,7 @@ entities and events.
 | --- | --- |
 | Install | HACS custom repository, Home Assistant config flow, reconfigure, reauth, options flow |
 | Protect side | Managed Alarm Manager webhook automations for supported detection sources |
-| Home Assistant side | Timestamp sensors, typed events, diagnostics, services, and restore support |
+| Home Assistant side | Timestamp sensors, snapshot image entities, typed events, diagnostics, services, and restore support |
 | Face recognition | Known/unknown/person-of-interest events plus lazy named-face sensors when Protect sends names |
 | Safety | Credentials, host details, webhook IDs, and webhook URLs are redacted from diagnostics |
 | Compatibility | Custom integration domain `unifi_protect_bridge`, Home Assistant `2026.3.0+` |
@@ -183,6 +183,7 @@ The integration creates:
 - one global timestamp sensor per managed detection source
 - one per-camera timestamp sensor per supported camera/source pair
 - lazy named-face timestamp sensors when Protect sends recognized face names
+- one snapshot image entity next to each timestamp sensor, except audio alarms
 
 Example entity shapes:
 
@@ -193,7 +194,17 @@ sensor.<camera>_last_ring
 sensor.<camera>_last_vehicle
 sensor.<camera>_last_known_face
 sensor.<camera>_last_recognized_face_<name>
+image.<camera>_last_person
+image.<camera>_last_recognized_face_<name>
 ```
+
+Image entities show the snapshot Protect attaches to the webhook (`alarm.thumbnail`), so
+no extra request is made to Protect. A webhook that arrives without a thumbnail updates the
+timestamp sensor but keeps the previous image; the image state is the time of the event
+that produced it. The last image is stored in `.storage` and restored after a restart.
+Motion image entities are disabled by default because motion fires far more often than
+smart detections; enable them per entity if you want them. Backfilled events carry no
+thumbnail, so an image entity stays empty until the first live webhook for that source.
 
 Timestamp sensors restore their last known value across Home Assistant restarts.
 On a fresh install, a sensor can be `unknown` until startup backfill or the first

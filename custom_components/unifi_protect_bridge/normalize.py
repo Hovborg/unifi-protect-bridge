@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -127,6 +129,7 @@ def normalize_webhook_payload(
         "primary_recognized_face": recognized_face_names[0] if recognized_face_names else None,
         "timestamp_ms": timestamp_ms,
         "timestamp_iso": _timestamp_to_iso(timestamp_ms),
+        "thumbnail": _extract_thumbnail(alarm),
         "query": query,
         "raw_payload": payload,
         "event_types": [f"{DOMAIN}_{kind}" for kind in detection_types],
@@ -166,6 +169,7 @@ def normalize_event_payload(payload: Mapping[str, Any] | None) -> dict[str, Any]
         "primary_recognized_face": None,
         "timestamp_ms": timestamp_ms,
         "timestamp_iso": _timestamp_to_iso(timestamp_ms),
+        "thumbnail": None,
         "query": {},
         "raw_payload": payload,
         "event_types": [f"{DOMAIN}_{kind}" for kind in detection_types],
@@ -339,6 +343,23 @@ def _extract_recognized_face_names(
     if not has_face_detection:
         return []
     return trigger_values
+
+
+def _extract_thumbnail(alarm: Mapping[str, Any]) -> dict[str, Any] | None:
+    # Alarm Manager webhooks with "use thumbnail" carry the snapshot as a data URL.
+    value = alarm.get("thumbnail")
+    if not isinstance(value, str):
+        return None
+    header, separator, encoded = value.partition(",")
+    if not separator or not header.startswith("data:image/") or not header.endswith(";base64"):
+        return None
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not data:
+        return None
+    return {"content_type": header.removeprefix("data:").removesuffix(";base64"), "data": data}
 
 
 def _slugify(value: str) -> str:

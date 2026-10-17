@@ -176,7 +176,7 @@ def test_async_setup_entry_ignores_setup_info_notification_failure(
     assert asyncio.run(async_setup_entry(hass, entry)) is True
     assert runtime.shutdown_calls == 0
     assert entry.runtime_data is runtime
-    assert hass.config_entries.forward_calls == [(entry, ("sensor",))]
+    assert hass.config_entries.forward_calls == [(entry, ("image", "sensor"))]
 
 
 def test_async_setup_entry_wraps_runtime_constructor_failure(

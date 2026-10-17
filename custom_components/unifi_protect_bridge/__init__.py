@@ -180,6 +180,21 @@ async def async_unload_entry(hass: Any, entry: Any) -> bool:
     return unload_ok
 
 
+async def async_remove_entry(hass: Any, entry: Any) -> None:
+    from .image import image_storage_key
+
+    # Image entities persist their last snapshot in .storage; drop them with the entry.
+    prefix = image_storage_key(f"{entry.entry_id}_")
+    await hass.async_add_executor_job(_remove_storage_files, hass.config.path(".storage"), prefix)
+
+
+def _remove_storage_files(storage_dir: str, prefix: str) -> None:
+    from pathlib import Path
+
+    for path in Path(storage_dir).glob(f"{prefix}*"):
+        path.unlink(missing_ok=True)
+
+
 async def async_show_setup_info(hass: Any, runtime: Any) -> None:
     from homeassistant.components import persistent_notification
 
