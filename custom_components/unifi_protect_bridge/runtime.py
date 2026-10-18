@@ -7,6 +7,7 @@ from typing import Any
 
 from homeassistant.components import webhook
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
@@ -34,6 +35,9 @@ from .normalize import normalize_event_payload
 from .protect_api import PROTECT_EVENTS_REQUEST_LIMIT, ProtectApiClient, ProtectApiError
 
 _LOGGER = logging.getLogger(__name__)
+# HA 2026.8 added DeviceInfo.via_device_id and deprecated via_device; from 2026.10 the
+# deprecated key makes image entities fail to load. Keep via_device for older cores.
+_DEVICE_INFO_HAS_VIA_DEVICE_ID = "via_device_id" in getattr(DeviceInfo, "__optional_keys__", ())
 
 
 @dataclass(slots=True, frozen=True)
@@ -306,13 +310,25 @@ class HaProtectBridgeRuntime:
 
     def camera_device_info(self, camera_key: str) -> DeviceInfo:
         camera = camera_by_key(self.catalog, camera_key) or {"name": camera_key, "model": "Camera"}
-        return DeviceInfo(
+        device_info = DeviceInfo(
             identifiers={(DOMAIN, camera_key)},
             manufacturer="Ubiquiti",
             model=camera.get("model") or "UniFi Protect Camera",
             name=camera.get("name") or camera_key,
-            via_device=(DOMAIN, self.entry.entry_id),
         )
+        if _DEVICE_INFO_HAS_VIA_DEVICE_ID:
+            device_info["via_device_id"] = self._bridge_device_id()
+        else:
+            device_info["via_device"] = (DOMAIN, self.entry.entry_id)
+        return device_info
+
+    def _bridge_device_id(self) -> str:
+        # Camera entities can be added before any bridge entity registers the bridge device.
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            **self.bridge_device_info(),
+        )
+        return device.id
 
     def _build_webhook_url(self) -> str:
         override = (self.entry.data.get(CONF_WEBHOOK_BASE_URL) or "").strip()
