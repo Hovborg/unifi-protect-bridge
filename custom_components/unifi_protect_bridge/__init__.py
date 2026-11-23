@@ -15,6 +15,7 @@ from .const import (
     CONF_VERIFY_SSL,
     CONF_WEBHOOK_ID,
     CONFIG_ENTRY_VERSION,
+    DATA_SETUP_INFO_SHOWN,
     DEFAULT_VERIFY_SSL,
     DOMAIN,
     NAME,
@@ -159,10 +160,19 @@ async def async_setup_entry(hass: Any, entry: Any) -> bool:
         await _async_cleanup_failed_setup(hass, entry, runtime, webhook_id=webhook_id)
         raise
 
-    try:
-        await async_show_setup_info(hass, runtime)
-    except Exception:
-        _LOGGER.warning("Failed to create UniFi Protect Bridge setup notification", exc_info=True)
+    # Only on the first setup: later restarts stay quiet. The show_setup_info
+    # and resync services still bring the notification back on demand.
+    if not entry.data.get(DATA_SETUP_INFO_SHOWN):
+        try:
+            await async_show_setup_info(hass, runtime)
+        except Exception:
+            _LOGGER.warning(
+                "Failed to create UniFi Protect Bridge setup notification", exc_info=True
+            )
+        else:
+            hass.config_entries.async_update_entry(
+                entry, data={**entry.data, DATA_SETUP_INFO_SHOWN: True}
+            )
 
     return True
 

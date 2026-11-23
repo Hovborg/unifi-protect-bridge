@@ -42,6 +42,9 @@ class _FakeConfigEntries:
         if self.forward_error is not None:
             raise self.forward_error
 
+    def async_update_entry(self, entry, *, data) -> None:
+        entry.data = data
+
 
 class _FakeHass:
     def __init__(self, *, forward_error: Exception | None = None) -> None:
@@ -296,3 +299,54 @@ def test_async_migrate_entry_leaves_current_version_unchanged() -> None:
 
     assert asyncio.run(async_migrate_entry(hass, entry)) is True
     assert updates == []
+
+
+def _patch_setup(
+    monkeypatch: pytest.MonkeyPatch, runtime: _FakeRuntime, shown: list[object]
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.unifi_protect_bridge.runtime.HaProtectBridgeRuntime",
+        lambda _hass, _entry: runtime,
+    )
+    monkeypatch.setattr("homeassistant.components.webhook.async_register", lambda *a, **k: None)
+    monkeypatch.setattr("homeassistant.components.webhook.async_unregister", lambda *a, **k: None)
+
+    async def _record(_hass, rt) -> None:
+        shown.append(rt)
+
+    monkeypatch.setattr("custom_components.unifi_protect_bridge.async_show_setup_info", _record)
+
+
+def test_async_setup_entry_shows_setup_info_only_on_first_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _entry()
+    hass = _FakeHass()
+    shown: list[object] = []
+    _patch_setup(monkeypatch, _FakeRuntime(), shown)
+
+    assert asyncio.run(async_setup_entry(hass, entry)) is True
+    assert len(shown) == 1
+    assert entry.data["setup_info_shown"] is True
+    assert entry.data["webhook_id"] == "webhook-1"
+
+    # Simulated HA restart: same entry, setup runs again.
+    _patch_setup(monkeypatch, _FakeRuntime(), shown)
+    assert asyncio.run(async_setup_entry(hass, entry)) is True
+    assert len(shown) == 1
+
+
+def test_async_setup_entry_retries_setup_info_after_notification_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entry = _entry()
+    hass = _FakeHass()
+    _patch_setup(monkeypatch, _FakeRuntime(), [])
+
+    async def _raise(_hass, _runtime) -> None:
+        raise RuntimeError("notification boom")
+
+    monkeypatch.setattr("custom_components.unifi_protect_bridge.async_show_setup_info", _raise)
+
+    assert asyncio.run(async_setup_entry(hass, entry)) is True
+    assert "setup_info_shown" not in entry.data
