@@ -7,6 +7,7 @@ from typing import Any
 
 from homeassistant.components import webhook
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
@@ -17,6 +18,7 @@ from .automation_payloads import (
 )
 from .catalog import build_camera_catalog, camera_by_key, humanize_source, resolve_cameras
 from .const import (
+    AUDIO_DETECTION_TYPES,
     BACKFILL_EVENT_TYPES,
     CONF_EVENT_BACKFILL_LIMIT,
     CONF_HOST,
@@ -33,6 +35,9 @@ from .normalize import normalize_event_payload
 from .protect_api import PROTECT_EVENTS_REQUEST_LIMIT, ProtectApiClient, ProtectApiError
 
 _LOGGER = logging.getLogger(__name__)
+# HA 2026.8 added DeviceInfo.via_device_id and deprecated via_device; from 2026.10 the
+# deprecated key makes image entities fail to load. Keep via_device for older cores.
+_DEVICE_INFO_HAS_VIA_DEVICE_ID = "via_device_id" in getattr(DeviceInfo, "__optional_keys__", ())
 
 
 @dataclass(slots=True, frozen=True)
@@ -44,6 +49,18 @@ class BridgeSensorSpec:
     source: str
     camera_key: str | None = None
     recognized_face_name: str | None = None
+
+    @property
+    def image_unique_id(self) -> str:
+        return f"{self.unique_id}_image"
+
+
+@dataclass(slots=True, frozen=True)
+class BridgeImage:
+    content_type: str
+    data: bytes
+    captured_at: datetime
+    summary: dict[str, Any]
 
 
 class HaProtectBridgeRuntime:
@@ -67,6 +84,7 @@ class HaProtectBridgeRuntime:
         self._sensor_specs: dict[str, BridgeSensorSpec] = {}
         self._timestamps: dict[str, datetime] = {}
         self._event_summaries: dict[str, dict[str, Any]] = {}
+        self._images: dict[str, BridgeImage] = {}
         self._managed_automations: dict[str, dict[str, Any]] = {}
         self._automation_sync_errors: dict[str, str] = {}
         self._webhook_url: str | None = None
@@ -177,6 +195,23 @@ class HaProtectBridgeRuntime:
     def get_sensor_state(self, sensor_key: str) -> datetime | None:
         return self._timestamps.get(sensor_key)
 
+    def iter_image_specs(self) -> list[BridgeSensorSpec]:
+        return [spec for spec in self._sensor_specs.values() if _spec_has_image(spec)]
+
+    def get_image(self, sensor_key: str) -> BridgeImage | None:
+        return self._images.get(sensor_key)
+
+    def restore_image(self, sensor_key: str, image: BridgeImage) -> bool:
+        if sensor_key not in self._sensor_specs:
+            return False
+
+        existing = self._images.get(sensor_key)
+        if existing is not None and existing.captured_at >= image.captured_at:
+            return False
+
+        self._images[sensor_key] = image
+        return True
+
     def get_sensor_attributes(self, sensor_key: str) -> dict[str, Any]:
         spec = self._sensor_specs.get(sensor_key)
         if spec is None:
@@ -275,13 +310,25 @@ class HaProtectBridgeRuntime:
 
     def camera_device_info(self, camera_key: str) -> DeviceInfo:
         camera = camera_by_key(self.catalog, camera_key) or {"name": camera_key, "model": "Camera"}
-        return DeviceInfo(
+        device_info = DeviceInfo(
             identifiers={(DOMAIN, camera_key)},
             manufacturer="Ubiquiti",
             model=camera.get("model") or "UniFi Protect Camera",
             name=camera.get("name") or camera_key,
-            via_device=(DOMAIN, self.entry.entry_id),
         )
+        if _DEVICE_INFO_HAS_VIA_DEVICE_ID:
+            device_info["via_device_id"] = self._bridge_device_id()
+        else:
+            device_info["via_device"] = (DOMAIN, self.entry.entry_id)
+        return device_info
+
+    def _bridge_device_id(self) -> str:
+        # Camera entities can be added before any bridge entity registers the bridge device.
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry.entry_id,
+            **self.bridge_device_info(),
+        )
+        return device.id
 
     def _build_webhook_url(self) -> str:
         override = (self.entry.data.get(CONF_WEBHOOK_BASE_URL) or "").strip()
@@ -472,6 +519,9 @@ class HaProtectBridgeRuntime:
             if stale_key not in active_keys:
                 self._timestamps.pop(stale_key, None)
                 self._event_summaries.pop(stale_key, None)
+        for stale_key in list(self._images):
+            if stale_key not in active_keys:
+                self._images.pop(stale_key, None)
 
         self._sensor_specs = sensor_specs
 
@@ -536,17 +586,20 @@ class HaProtectBridgeRuntime:
     def _remove_stale_sensor_registry_entries(self) -> None:
         registry = er.async_get(self.hass)
         active_unique_ids = {
-            f"{self.entry.entry_id}_status",
-            *(spec.unique_id for spec in self._sensor_specs.values()),
+            "sensor": {
+                f"{self.entry.entry_id}_status",
+                *(spec.unique_id for spec in self._sensor_specs.values()),
+            },
+            "image": {spec.image_unique_id for spec in self.iter_image_specs()},
         }
 
         for entity_entry in er.async_entries_for_config_entry(
             registry,
             self.entry.entry_id,
         ):
-            if entity_entry.domain != "sensor" or entity_entry.platform != DOMAIN:
+            if entity_entry.domain not in active_unique_ids or entity_entry.platform != DOMAIN:
                 continue
-            if entity_entry.unique_id in active_unique_ids:
+            if entity_entry.unique_id in active_unique_ids[entity_entry.domain]:
                 continue
             registry.async_remove(entity_entry.entity_id)
 
@@ -783,12 +836,26 @@ class HaProtectBridgeRuntime:
 
         self._timestamps[sensor_key] = timestamp
         self._event_summaries[sensor_key] = _event_summary(normalized)
+        thumbnail = normalized.get("thumbnail")
+        spec = self._sensor_specs.get(sensor_key)
+        if thumbnail and spec is not None and _spec_has_image(spec):
+            # Webhooks without a thumbnail keep the previous image.
+            self._images[sensor_key] = BridgeImage(
+                content_type=thumbnail["content_type"],
+                data=thumbnail["data"],
+                captured_at=timestamp,
+                summary=self._event_summaries[sensor_key],
+            )
         return True
 
     @callback
     def _notify_listeners(self) -> None:
         for listener in list(self._listeners):
             listener()
+
+
+def _spec_has_image(spec: BridgeSensorSpec) -> bool:
+    return spec.source not in AUDIO_DETECTION_TYPES
 
 
 def _timestamp_from_normalized(normalized: dict[str, Any]) -> datetime:

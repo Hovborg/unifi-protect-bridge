@@ -697,6 +697,56 @@ def test_runtime_sync_keeps_existing_automation_when_replacement_fails() -> None
     }
 
 
+class _FakeDeviceRegistry:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    def async_get_or_create(self, **kwargs: object) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        return SimpleNamespace(id="bridge-device-id")
+
+
+def _camera_runtime() -> HaProtectBridgeRuntime:
+    runtime = HaProtectBridgeRuntime(SimpleNamespace(), _mock_entry({}))
+    runtime.catalog = {
+        "nvr_name": "Home",
+        "lookup": {},
+        "cameras": [{"camera_key": "front", "name": "Front", "model": "G4 Bullet"}],
+        "managed_sources": [],
+    }
+    return runtime
+
+
+def test_runtime_camera_device_info_links_bridge_by_device_id(monkeypatch) -> None:
+    registry = _FakeDeviceRegistry()
+    monkeypatch.setattr(
+        "custom_components.unifi_protect_bridge.runtime._DEVICE_INFO_HAS_VIA_DEVICE_ID", True
+    )
+    monkeypatch.setattr(
+        "homeassistant.helpers.device_registry.async_get",
+        lambda _hass: registry,
+        raising=False,
+    )
+
+    device_info = _camera_runtime().camera_device_info("front")
+
+    assert device_info["via_device_id"] == "bridge-device-id"
+    assert "via_device" not in device_info
+    assert registry.calls[0]["config_entry_id"] == "entry-1"
+    assert registry.calls[0]["identifiers"] == {("unifi_protect_bridge", "entry-1")}
+
+
+def test_runtime_camera_device_info_keeps_via_device_on_older_cores(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "custom_components.unifi_protect_bridge.runtime._DEVICE_INFO_HAS_VIA_DEVICE_ID", False
+    )
+
+    device_info = _camera_runtime().camera_device_info("front")
+
+    assert device_info["via_device"] == ("unifi_protect_bridge", "entry-1")
+    assert "via_device_id" not in device_info
+
+
 def _mock_entry(
     options: dict[str, int],
     *,

@@ -14,6 +14,7 @@ def _install_homeassistant_stubs() -> None:
     persistent_notification = ModuleType("homeassistant.components.persistent_notification")
     webhook = ModuleType("homeassistant.components.webhook")
     sensor_module = ModuleType("homeassistant.components.sensor")
+    image_module = ModuleType("homeassistant.components.image")
     config_entries = ModuleType("homeassistant.config_entries")
     core = ModuleType("homeassistant.core")
     exceptions = ModuleType("homeassistant.exceptions")
@@ -24,6 +25,7 @@ def _install_homeassistant_stubs() -> None:
     entity_registry = ModuleType("homeassistant.helpers.entity_registry")
     network = ModuleType("homeassistant.helpers.network")
     restore_state = ModuleType("homeassistant.helpers.restore_state")
+    storage = ModuleType("homeassistant.helpers.storage")
 
     class ConfigFlow:
         def __init_subclass__(cls, **kwargs) -> None:
@@ -128,6 +130,50 @@ def _install_homeassistant_stubs() -> None:
         @property
         def unique_id(self) -> str | None:
             return getattr(self, "_attr_unique_id", None)
+
+    class ImageEntity:
+        _attr_content_type = "image/jpeg"
+        _attr_image_last_updated = None
+
+        def __init__(self, hass, verify_ssl=False) -> None:
+            del verify_ssl
+            self.hass = hass
+
+        def async_on_remove(self, _remove_callback) -> None:
+            return None
+
+        def async_write_ha_state(self) -> None:
+            return None
+
+        @property
+        def unique_id(self) -> str | None:
+            return getattr(self, "_attr_unique_id", None)
+
+        @property
+        def content_type(self) -> str:
+            return self._attr_content_type
+
+        @property
+        def image_last_updated(self):
+            return self._attr_image_last_updated
+
+    class Store:
+        instances: dict[str, Store] = {}
+
+        def __init__(self, hass, version, key, private=False) -> None:
+            del hass, private
+            self.version = version
+            self.key = key
+            self.data = None
+            self.saves = []
+            Store.instances[key] = self
+
+        async def async_load(self):
+            return self.data
+
+        def async_delay_save(self, data_func, delay=0) -> None:
+            self.data = data_func()
+            self.saves.append((self.data, delay))
 
     class RestoreEntity:
         async def async_get_last_state(self):
@@ -247,17 +293,21 @@ def _install_homeassistant_stubs() -> None:
         EntityRegistry(),
     )
     restore_state.RestoreEntity = RestoreEntity
+    image_module.ImageEntity = ImageEntity
+    storage.Store = Store
 
     components.webhook = webhook
     components.persistent_notification = persistent_notification
     components.diagnostics = diagnostics_module
     components.sensor = sensor_module
+    components.image = image_module
     helpers.config_validation = config_validation
     helpers.device_registry = device_registry
     helpers.entity = entity
     helpers.entity_registry = entity_registry
     helpers.network = network
     helpers.restore_state = restore_state
+    helpers.storage = storage
     homeassistant.components = components
     homeassistant.config_entries = config_entries
     homeassistant.core = core
@@ -270,6 +320,7 @@ def _install_homeassistant_stubs() -> None:
     sys.modules["homeassistant.components.persistent_notification"] = persistent_notification
     sys.modules["homeassistant.components.webhook"] = webhook
     sys.modules["homeassistant.components.sensor"] = sensor_module
+    sys.modules["homeassistant.components.image"] = image_module
     sys.modules["homeassistant.config_entries"] = config_entries
     sys.modules["homeassistant.core"] = core
     sys.modules["homeassistant.exceptions"] = exceptions
@@ -280,6 +331,7 @@ def _install_homeassistant_stubs() -> None:
     sys.modules["homeassistant.helpers.entity_registry"] = entity_registry
     sys.modules["homeassistant.helpers.network"] = network
     sys.modules["homeassistant.helpers.restore_state"] = restore_state
+    sys.modules["homeassistant.helpers.storage"] = storage
 
 
 _install_homeassistant_stubs()

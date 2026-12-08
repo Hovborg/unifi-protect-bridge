@@ -3,7 +3,7 @@ from __future__ import annotations
 DOMAIN = "unifi_protect_bridge"
 NAME = "UniFi Protect Bridge"
 
-PLATFORMS = ("sensor",)
+PLATFORMS = ("image", "sensor")
 CONFIG_ENTRY_VERSION = 2
 
 EVENT_WEBHOOK = f"{DOMAIN}_webhook"
@@ -33,6 +33,7 @@ BACKFILL_EVENT_TYPES = (
 SERVICE_SHOW_SETUP_INFO = "show_setup_info"
 SERVICE_RESYNC = "resync"
 NOTIFICATION_ID = f"{DOMAIN}_setup"
+DATA_SETUP_INFO_SHOWN = "setup_info_shown"
 STATUS_SENSOR_NAME = "Bridge Status"
 RECOGNIZED_FACE_SOURCE = "recognized_face"
 # Keep recognizing the old managed automation prefix after the public rename.
